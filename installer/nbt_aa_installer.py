@@ -34,6 +34,7 @@ import locale
 import os
 import posixpath
 import queue
+import re
 import shlex
 import socket
 import struct
@@ -269,6 +270,10 @@ T = {
                      'die Head Unit neu starten (Knopf "Head Unit neu starten"), dann die Logs erneut speichern.',
                      'Note: version %s is installed but not running yet, so these logs are of the old one. Reboot the '
                      'head unit first (the "Reboot head unit" button), then save the logs again.'),
+    'privacy_done': ('Persoenliche Daten entfernt: %d Stellen, siehe privacy.txt im Zip. Bitte das Zip vor dem '
+                     'Veroeffentlichen trotzdem durchsehen.',
+                     'Personal data removed: %d places, see privacy.txt in the zip. Please still look through the zip '
+                     'before posting it.'),
     'old_payload': ('Das Paket ist von vor den Slots (2026-12-06): mit make_payload.py neu bauen.',
                     'The package is from before the slots (2026-12-06): rebuild it with make_payload.py.'),
 }
@@ -624,6 +629,62 @@ def pending_version(slot_info, slot_file, boot_log, slot_versions):
     return None                          # (running another slot than the selected one: the loader's fallback)
 
 
+# What the saved zip should not carry, as it is made to be attached to a public report. Applied on the PC to every file of
+# the zip; the head unit's own files stay as they are. The first rules and the idea are Kammelleon's (32909da). Shapes the
+# logs have, no promise: privacy.txt in the zip names what was changed, and says to look through the rest.
+# (what, pattern, replacement)
+PRIVACY_RULES = [
+    # the first three bytes stay: they name the maker
+    ('device address', re.compile(rb'(?<![0-9A-Fa-f:-])((?:[0-9A-Fa-f]{2}[:-]){2}[0-9A-Fa-f]{2})(?:[:-][0-9A-Fa-f]{2}){3}'
+                                  rb'(?![0-9A-Fa-f:-])'), rb'\1:xx:xx:xx'),
+    # an IPv6 link-local address is made from the device address
+    ('device address', re.compile(rb'(?i)(?<![0-9a-f:])fe80:[0-9a-f:]*[0-9a-f](?:%[0-9a-z]+)?'), rb'fe80::<removed>'),
+    # aa_video_capture: [NAV] ... road='...' at the line's end; nbt_cluster: big arrow: ..., next: type 5 '...'. Its length
+    # stays, for reports on names cut off in the cluster
+    ('street name', re.compile(rb"(\[NAV\] [^\r\n]{0,300}? road=')([^\r\n]+)(')"), None),
+    ('street name', re.compile(rb"(\[cluster\] big arrow: [^\r\n]{0,80}?, next: type -?[0-9]+ ')([^\r\n]+)(')"), None),
+    # aa_wifi, nbt_wifi, nbt_carplay, cp_mdns; by default the name ends in the VIN's last 5
+    ('Wi-Fi name', re.compile(rb'((?:\bssid=|\baccess point |\bwifi: |\bWi-Fi |\bmdns: |\bre-announced )")[^\r\n]+'
+                              rb'("(?: ch=| up | on channel |, channel |, the head unit| \())'), rb'\1<removed>\2'),
+    ("car's name with the VIN's last 5", re.compile(rb'(?<![A-Za-z0-9])BMW (?=[A-Z]{0,4}[0-9])[A-HJ-NPR-Z0-9]{5}'
+                                                    rb'(?![A-Za-z0-9])'), rb'BMW xxxxx'),
+    ('password', re.compile(rb'(?i)(?<![a-z])(passphrase|password|psk)("?[ \t]*[:=][ \t]*"?)[^\s",}]+'),
+     rb'\1\2<removed>'),
+    # a quotation mark in a name: up to the one with what follows a name in that line
+    ('phone name', re.compile(rb'(?<![A-Za-z])name: "[^\r\n]*?"(?=, [A-Za-z]+: |[ \t]*[}\r\n]|$)'),
+     rb'name: "<removed>"'),
+    ('phone name', re.compile(rb'(?<![A-Za-z])iPhone "[^\r\n]*"(?= \()'), rb'iPhone "<removed>"'),
+    # nbt_knob, the cluster's telephone lists: names and numbers
+    ('telephone list', re.compile(rb'(\[Cluster\] (?:recent calls|favourites|incoming call|dialling|call|call ended) '
+                                  rb'\([^)\r\n]*\), list [0-9A-Fa-f]{2}: )[^\r\n]*(?=; focus [0-9])'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(\[Cluster\] to the iPhone: dial )[^\r\n]*'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(\[Cluster\] push on "dial )[^\r\n]*(?=" \()'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(?i)(?<![a-z])(tel:)[+0-9(][0-9 ().%-]{3,}'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(?<![0-9A-Za-z])\+[0-9]{9,15}(?![0-9])'), rb'<number removed>'),
+    ('pairing identifier', re.compile(rb'\bHostID [^\s)]+'), rb'HostID <removed>'),
+    ('pairing identifier', re.compile(rb'(airplay: (?:new )?identity) [^\s,]+(?:, key [0-9A-Fa-f]+\.*)?'), rb'\1 <removed>'),
+    ('pairing identifier', re.compile(rb'(pair-setup M5|pair-verify(?: done)?): iPhone [^\s,]+'), rb'\1: iPhone <removed>'),
+    ('serial number', re.compile(rb'(?i)(?<![a-z])(serial(?:[ _]?number)?|udid|imei)("?[ \t]*[:=][ \t]*"?)[^\s",}]+'),
+     rb'\1\2<removed>'),
+    ('position', re.compile(rb'(?i)(?<![a-z])(lat(?:itude)?|lon(?:gitude)?|lng)("?[ \t]*[:=][ \t]*"?)-?[0-9]{1,3}\.'
+                            rb'[0-9]{3,}'), rb'\1\2<removed>'),
+    ('position', re.compile(rb'(\$G[A-Z](?:GGA|RMC|GLL),)[^\r\n]*'), rb'\1<removed>'),
+    ('VIN', re.compile(rb'(?<![A-Za-z0-9])(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])'),
+     rb'<VIN removed>'),
+]
+
+
+def scrub(data):
+    """(data without what PRIVACY_RULES name, {what: how many places})"""
+    counts = {}
+    for what, pattern, replacement in PRIVACY_RULES:
+        data, n = pattern.subn(replacement or (lambda found: b'%s<%d letters>%s' % (
+            found.group(1), len(found.group(2).decode('utf-8', 'replace')), found.group(3))), data)
+        if n:
+            counts[what] = counts.get(what, 0) + n
+    return data, counts
+
+
 def save_logs(nbt, log, target_zip, root=''):
     nbt.root = root
     sources = []
@@ -654,19 +715,26 @@ def save_logs(nbt, log, target_zip, root=''):
             sources += [folder + '/' + snap + '/' + name for name in listing(nbt, folder + '/' + snap)]
     count = 0
     texts = {}
+    changed = []                         # (file in the zip, {what was removed: how many places})
     # under another name until it is complete (2026-12-17: two ZIPs were copied off while the last entries, knob.log
     # and slog.txt, were still being read from the car: no directory, "not a zipfile")
     with zipfile.ZipFile(target_zip + '.part', 'w', zipfile.ZIP_DEFLATED) as archive:
+        def add(name, data):
+            data, counts = scrub(data)
+            if counts:
+                changed.append((name, counts))
+            archive.writestr(name, data)
+
         for path in sources:
             code, data, _ = nbt.run("cat '%s'" % path, check=False)
             if code == 0:
-                archive.writestr(path.lstrip('/'), data)
+                add(path.lstrip('/'), data)
                 texts[path] = data.decode('utf-8', 'replace')
                 count += 1
         if not root:
             code, data, _ = nbt.run("tail -4000 '%s/knob.log'" % NATIVE_DIR, check=False)
             if code == 0 and data:
-                archive.writestr(NATIVE_DIR.lstrip('/') + '/knob.log', data)
+                add(NATIVE_DIR.lstrip('/') + '/knob.log', data)
                 count += 1
         pending = None if root else pending_version(
             texts.get(SLOT_INFO, ''), texts.get(SLOT_FILE, ''), texts.get('/fs/ram3/nbt-aa-boot.log', ''),
@@ -677,14 +745,20 @@ def save_logs(nbt, log, target_zip, root=''):
                              check=False)
         if pending:
             data = ('installed, not running yet: %s\n' % pending).encode() + data
-        archive.writestr('overview.txt', data)
+        add('overview.txt', data)
         # the system log as it is now, unfiltered: logs/slog-tail.txt keeps only display and audio lines, so the USB
         # (io-usb, vdev-medialaunch) and camera lines (DECODER.md: "missed frame mode on" before "NEW STREAM") were
         # never in a ZIP
         _, data, _ = nbt.run('sloginfo 2>/dev/null | tail -3000', check=False)
-        archive.writestr('slog.txt', data)
+        add('slog.txt', data)
+        archive.writestr('privacy.txt', '\n'.join(
+            ['Personal data removed from the files of this zip while saving (the head unit keeps its files as they are).',
+             'Only known kinds are found, and nothing inside hex dumps: please look through the files before posting them.',
+             ''] + (['%s: %s' % (name, ', '.join('%s x%d' % item for item in sorted(counts.items())))
+                     for name, counts in changed] or ['nothing found'])) + '\n')
     os.replace(target_zip + '.part', target_zip)
     log('%d files saved: %s' % (count, target_zip))
+    log(tr('privacy_done') % sum(sum(counts.values()) for _, counts in changed))
     if pending:
         log(tr('logs_pending') % pending)
 

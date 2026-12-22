@@ -29,6 +29,8 @@ Unlocking SSH changes the head unit's configuration. Like everything here, you d
 
 **Update:** run the installer of the new release the same way; settings are kept. **Uninstall** removes exactly the
 two installed folders. **Save diagnostic logs** downloads the logs as a zip, e.g. for a bug report.
+Street names, phone names and numbers, device addresses, the Wi-Fi name and the VIN are removed from it where the
+installer knows them (`privacy.txt` in the zip lists the places); still look through the zip before you post it.
 
 ## Slots and the USB stick
 

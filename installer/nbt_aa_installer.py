@@ -259,6 +259,10 @@ T = {
     'no_paramiko': ('Das Python-Paket "paramiko" fehlt: pip install paramiko',
                     'The Python package "paramiko" is missing: pip install paramiko'),
     'error': ('Fehler', 'Error'),
+    'lost': ('Die Head Unit antwortet nicht mehr (%s). Kabel und Zuendung pruefen, dann denselben Vorgang noch einmal '
+             'starten. Eine nur teilweise installierte Version wird nicht gestartet.',
+             'The head unit no longer answers (%s). Check the cable and the ignition, then start the same action again. '
+             'A version that is only partly installed is not started.'),
     'slot': ('Slot', 'Slot'),
     'slot_auto': ('der nicht laufende (Standard)', 'the one not running (default)'),
     'slot_target': ('Installiere in Slot %s (laeuft gerade: %s)', 'Installing into slot %s (running now: %s)'),
@@ -306,10 +310,10 @@ class Nbt:
                 raise InstallError('The NBT only offers ssh-rsa host keys, which paramiko %s no longer supports. '
                                    'Use paramiko 3.x: pip install "paramiko>=3.4,<4"' % paramiko.__version__)
             raise InstallError('SSH error: %s' % exc)
-        except (socket.timeout, OSError) as exc:
+        except (socket.timeout, EOFError, OSError) as exc:
             raise InstallError(('No connection to %s:%d (%s). Cable, IP address and ignition?' if not GERMAN else
                                 'Keine Verbindung zu %s:%d (%s). Kabel, IP-Adresse und Zuendung pruefen.')
-                               % (host, port, exc))
+                               % (host, port, str(exc) or type(exc).__name__))
         key = self.client.get_transport().get_remote_server_key()
         self.log('SSH %s@%s:%d  host key %s %s' % (user, host, port, key.get_name(),
                                                    hashlib.sha256(key.asbytes()).hexdigest()[:32]))
@@ -325,7 +329,10 @@ class Nbt:
         if self.dry_run and not reads_only(command):
             self.log('  dry run, not sent: %s' % command)
             return 0, b'', b''
-        return self.execute(command, stdin, timeout, check)
+        try:
+            return self.execute(command, stdin, timeout, check)
+        except (paramiko.SSHException, EOFError, OSError) as exc:
+            raise InstallError(tr('lost') % (str(exc) or type(exc).__name__))
 
     def execute(self, command, stdin, timeout, check):
         """The command over an exec channel (only through run, which checks it first)."""
@@ -352,10 +359,16 @@ class Nbt:
                 break
             if time.monotonic() > deadline:
                 channel.close()
-                raise InstallError('Timeout: ' + command)
+                raise socket.timeout('timeout: ' + command)
             time.sleep(0.02)
         code = channel.recv_exit_status()
         channel.close()
+        if code == -1:
+            # no exit status: the connection may be gone (paramiko closes the channels just before it says so). Also with
+            # check=False: uninstall said "removed" and "Save diagnostic logs" "saved" when their last command was cut off
+            self.client.get_transport().join(1)
+            if not self.client.get_transport().is_active():
+                raise EOFError('connection closed')
         if check and code != 0:
             raise InstallError('Command failed (%d): %s\n%s' % (code, command, (err or out).decode('utf-8', 'replace')))
         return code, bytes(out), bytes(err)

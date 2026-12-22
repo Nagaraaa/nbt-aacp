@@ -5,10 +5,12 @@
 A stand-in head unit (no SSH) runs the real install, uninstall and "Save diagnostic logs" with the payload in
 installer/payload: every command they send must pass the check, the slot cleanup must not see '.' and '..' (the head
 unit's ls lists them for root), and the dry run must send only commands that read. Then the commands the check must
-refuse: the two of the 2026-12-07 slot cleanup and others outside our folders."""
+refuse: the two of the 2026-12-07 slot cleanup and others outside our folders. Last the cable pulled out in the middle."""
 import os
+import socket
 import sys
 import tempfile
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nbt_aa_installer as m  # noqa: E402
@@ -111,6 +113,83 @@ for command in ["rm -rf '%s/old'" % S, "rm -f '%s/unproven'" % m.SLOT_LINK, "rm 
                 "cksum '%s/boot.sh' 2>/dev/null" % S, "cd '%s' && rm -f 'a' && rm -f 'b'" % m.RT_DIR,
                 'uname -a; pidin 2>&1 | grep -e native_service', "cat '%s/logs/a$(b)`c`'" % m.RT_DIR]:
     check(m.refused(command) is None, 'allowed %s' % command)
+
+# --- the cable pulled out: one message that says what to do, whatever paramiko raises
+LOST = m.tr('lost').split('%s')[1]
+if m.paramiko is None:   # as in CI, where this runs before paramiko is installed
+    m.paramiko = types.SimpleNamespace(SSHException=type('SSHException', (Exception,), {}))
+
+
+def lost(call, unit):
+    """(the message, what was logged) of an action that must end with an InstallError"""
+    said = []
+    try:
+        call(unit, said.append)
+    except m.InstallError as exc:
+        return str(exc), said
+    except Exception as exc:
+        return 'not translated: %r' % exc, said
+    return 'no error', said
+
+
+def save(unit, log):
+    m.save_logs(unit, log, os.path.join(tempfile.mkdtemp(), 'l.zip'))
+
+
+for error in (socket.timeout(), EOFError(), OSError('Socket is closed'), m.paramiko.SSHException('SSH session not active')):
+    unit = StandIn()
+
+    def cut(command, *rest, error=error, run=unit.execute):
+        if command.startswith('cat > '):
+            raise error
+        return run(command, *rest)
+    unit.execute = cut
+    message, _ = lost(m.install, unit)
+    check(LOST in message and '()' not in message, 'cut off, %r: %s' % (error, message))
+
+
+class Cut:
+    """paramiko's client, transport and channel of a connection that ends during a command: no exit status (-1)"""
+    closed = eof_received = True
+    active = False
+
+    def recv_ready(self):
+        return False
+
+    def exit_status_ready(self):
+        return True
+
+    def recv_exit_status(self):
+        return -1
+
+    def is_active(self):
+        return self.active
+
+    def get_transport(self):
+        return self
+
+    def open_session(self, timeout):
+        return self
+
+    def nothing(self, *args):
+        pass
+    recv_stderr_ready = recv_ready
+    settimeout = exec_command = shutdown_write = join = close = nothing
+
+
+# the last command cut off, sent with check=False: said "removed" / "saved" before
+for name, call, last, done in (('uninstall', m.uninstall, "test -e '%s'" % m.RT_DIR, m.tr('done_uninstall')),
+                               ('logs', save, 'sloginfo', 'files saved')):
+    unit = StandIn()
+    unit.client = Cut()
+    unit.execute = lambda command, *rest, unit=unit, last=last: (m.Nbt if command.startswith(last) else StandIn).execute(
+        unit, command, *rest)
+    message, said = lost(call, unit)
+    check(LOST in message and not any(done in line for line in said), '%s, last command cut off: %s' % (name, message))
+unit = StandIn()
+unit.client = Cut()
+unit.client.active = True
+check(m.Nbt.execute(unit, 'true', b'', 1, False)[0] == -1, 'a program killed by a signal is no lost connection')
 
 print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
 sys.exit(1 if FAILED else 0)

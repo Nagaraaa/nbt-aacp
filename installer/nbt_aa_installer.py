@@ -209,7 +209,8 @@ def payload_dir():
 
 # --------------------------------------------------------------------------------------------------------------------
 # texts
-def _is_german():
+def _speaks(windows_id, prefixes):
+    """True when the computer's language is this one: windows_id is Windows' primary language id."""
     names = [os.environ.get(k, '') for k in ('LC_ALL', 'LC_MESSAGES', 'LANG')]
     try:
         names.append(locale.getlocale()[0] or '')
@@ -218,64 +219,92 @@ def _is_german():
     if sys.platform == 'win32':
         try:
             import ctypes
-            if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == 0x07:
+            if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == windows_id:
                 return True
         except Exception:
             pass
-    return any(n.lower().startswith(('de', 'german')) for n in names)
+    return any(n.lower().startswith(prefixes) for n in names)
 
 
-GERMAN = _is_german()
-T = {
-    'host': ('IP-Adresse des NBT', 'NBT IP address'),
-    'port': ('Port', 'Port'),
-    'user': ('Benutzer', 'User'),
-    'password': ('Passwort', 'Password'),
-    'install': ('Installieren / Aktualisieren', 'Install / Update'),
-    'uninstall': ('Deinstallieren', 'Uninstall'),
-    'logs': ('Diagnose-Logs speichern', 'Save diagnostic logs'),
-    'reboot': ('Head Unit neu starten', 'Reboot head unit'),
+GERMAN = _speaks(0x07, ('de', 'german'))
+FRENCH = not GERMAN and _speaks(0x0c, ('fr', 'french'))
+T = {                                           # German, English, French
+    'host': ('IP-Adresse des NBT', 'NBT IP address', 'Adresse IP du NBT'),
+    'port': ('Port', 'Port', 'Port'),
+    'user': ('Benutzer', 'User', 'Utilisateur'),
+    'password': ('Passwort', 'Password', 'Mot de passe'),
+    'install': ('Installieren / Aktualisieren', 'Install / Update', 'Installer / Mettre à jour'),
+    'uninstall': ('Deinstallieren', 'Uninstall', 'Désinstaller'),
+    'logs': ('Diagnose-Logs speichern', 'Save diagnostic logs', 'Enregistrer les journaux'),
+    'reboot': ('Head Unit neu starten', 'Reboot head unit', 'Redémarrer le NBT'),
     'intro': ('Laptop per Ethernet (ENET) mit dem Auto verbinden, Zuendung an, IP und root-Passwort eingeben.',
-              'Connect the laptop to the car via Ethernet (ENET), ignition on, enter IP and root password.'),
-    'confirm_uninstall': ('Android Auto wirklich vom NBT entfernen?', 'Really remove Android Auto from the NBT?'),
-    'confirm_reboot': ('Head Unit wirklich neu starten?', 'Really reboot the head unit?'),
+              'Connect the laptop to the car via Ethernet (ENET), ignition on, enter IP and root password.',
+              "Reliez l'ordinateur à la voiture par Ethernet (ENET), mettez le contact, puis saisissez l'adresse IP "
+              'et le mot de passe root.'),
+    'confirm_uninstall': ('Android Auto wirklich vom NBT entfernen?', 'Really remove Android Auto from the NBT?',
+                          'Voulez-vous vraiment supprimer Android Auto du NBT ?'),
+    'confirm_reboot': ('Head Unit wirklich neu starten?', 'Really reboot the head unit?',
+                       'Voulez-vous vraiment redémarrer le NBT ?'),
     'done_install': ('Fertig. Jetzt das iDrive neu starten (Knopf "Head Unit neu starten" oder Ein/Aus-Knopf ca. 30 s '
                      'halten). Danach: BACK gedrueckt halten oeffnet CarPlay / Android Auto.',
                      'Done. Now restart iDrive (the "Reboot head unit" button, or hold the power button for about '
-                     '30 s). Then: hold BACK to open CarPlay / Android Auto.'),
+                     '30 s). Then: hold BACK to open CarPlay / Android Auto.',
+                     "Terminé. Redémarrez maintenant l'iDrive (bouton « Redémarrer le NBT », ou maintenez le bouton "
+                     'marche/arrêt pendant environ 30 s). Ensuite, maintenez BACK pour ouvrir CarPlay / Android Auto.'),
     'done_uninstall': ('Entfernt. Nach dem naechsten iDrive-Neustart ist alles weg.',
-                       'Removed. Everything is gone after the next iDrive restart.'),
-    'busy': ('Bitte warten ...', 'Please wait ...'),
-    'rebooting': ('Starte die Head Unit neu (nbt_reset) ...', 'Rebooting the head unit (nbt_reset) ...'),
+                       'Removed. Everything is gone after the next iDrive restart.',
+                       "Supprimé. Tout aura disparu au prochain redémarrage de l'iDrive."),
+    'busy': ('Bitte warten ...', 'Please wait ...', 'Veuillez patienter ...'),
+    'rebooting': ('Starte die Head Unit neu (nbt_reset) ...', 'Rebooting the head unit (nbt_reset) ...',
+                  'Redémarrage du NBT (nbt_reset) ...'),
     'reboot_no_bin': ('nbt_reset ist auf der Head Unit noch nicht installiert, versuche direkten Reset ueber ENET ...',
-                      'nbt_reset is not installed on the head unit yet, trying direct reset over ENET ...'),
-    'gateway_searching': ('Suche das Gateway des Autos (HSFZ) ...', 'Searching for the car\'s gateway (HSFZ) ...'),
-    'gateway_found': ('Gateway gefunden: %s', 'Gateway found: %s'),
+                      'nbt_reset is not installed on the head unit yet, trying direct reset over ENET ...',
+                      "nbt_reset n'est pas encore installé sur le NBT, essai d'un redémarrage direct par ENET ..."),
+    'gateway_searching': ('Suche das Gateway des Autos (HSFZ) ...', 'Searching for the car\'s gateway (HSFZ) ...',
+                          'Recherche de la passerelle de la voiture (HSFZ) ...'),
+    'gateway_found': ('Gateway gefunden: %s', 'Gateway found: %s', 'Passerelle trouvée : %s'),
     'gateway_none': ('Kein Gateway gefunden: ENET-Kabel und Zuendung pruefen, oder Passwort fuer SSH eingeben.',
-                     'No gateway found: check the ENET cable and ignition, or enter the SSH password.'),
+                     'No gateway found: check the ENET cable and ignition, or enter the SSH password.',
+                     'Aucune passerelle trouvée : vérifiez le câble ENET et le contact, ou saisissez le mot de '
+                     'passe SSH.'),
     'reboot_via_gateway': ('Sende den Reset ueber das Gateway %s (direkt vom Laptop) ...',
-                           'Sending the reset through the gateway %s (directly from the laptop) ...'),
-    'rebooted': ('Die Head Unit startet neu.', 'The head unit is rebooting.'),
+                           'Sending the reset through the gateway %s (directly from the laptop) ...',
+                           "Envoi du redémarrage par la passerelle %s (directement depuis l'ordinateur) ..."),
+    'rebooted': ('Die Head Unit startet neu.', 'The head unit is rebooting.', 'Le NBT redémarre.'),
     'no_paramiko': ('Das Python-Paket "paramiko" fehlt: pip install paramiko',
-                    'The Python package "paramiko" is missing: pip install paramiko'),
-    'error': ('Fehler', 'Error'),
-    'slot': ('Slot', 'Slot'),
-    'slot_auto': ('der nicht laufende (Standard)', 'the one not running (default)'),
-    'slot_target': ('Installiere in Slot %s (laeuft gerade: %s)', 'Installing into slot %s (running now: %s)'),
-    'slot_none': ('keiner', 'none'),
+                    'The Python package "paramiko" is missing: pip install paramiko',
+                    'Le paquet Python « paramiko » est absent : pip install paramiko'),
+    'error': ('Fehler', 'Error', 'Erreur'),
+    'slot': ('Slot', 'Slot', 'Slot'),
+    'slot_auto': ('der nicht laufende (Standard)', 'the one not running (default)',
+                  'celui qui est inactif (par défaut)'),
+    'slot_target': ('Installiere in Slot %s (laeuft gerade: %s)', 'Installing into slot %s (running now: %s)',
+                    'Installation dans le slot %s (actif actuellement : %s)'),
+    'slot_none': ('keiner', 'none', 'aucun'),
     'slot_done': ('Slot %s ist komplett und wird ab dem naechsten Start verwendet.',
-                  'Slot %s is complete and is used from the next start on.'),
+                  'Slot %s is complete and is used from the next start on.',
+                  'Le slot %s est complet et sera utilisé à partir du prochain démarrage.'),
     'logs_pending': ('Achtung: Version %s ist installiert, laeuft aber noch nicht, diese Logs sind von der alten. Erst '
                      'die Head Unit neu starten (Knopf "Head Unit neu starten"), dann die Logs erneut speichern.',
                      'Note: version %s is installed but not running yet, so these logs are of the old one. Reboot the '
-                     'head unit first (the "Reboot head unit" button), then save the logs again.'),
+                     'head unit first (the "Reboot head unit" button), then save the logs again.',
+                     'Attention : la version %s est installée mais pas encore active, ces journaux sont ceux de '
+                     "l'ancienne. Redémarrez d'abord le NBT (bouton « Redémarrer le NBT »), puis enregistrez à nouveau "
+                     'les journaux.'),
+    'login_failed': ('Anmeldung fehlgeschlagen: Benutzer oder Passwort falsch.',
+                     'Login failed: wrong user or password.',
+                     'Échec de la connexion : utilisateur ou mot de passe incorrect.'),
+    'no_connection': ('Keine Verbindung zu %s:%d (%s). Kabel, IP-Adresse und Zuendung pruefen.',
+                      'No connection to %s:%d (%s). Cable, IP address and ignition?',
+                      "Pas de connexion à %s:%d (%s). Vérifiez le câble, l'adresse IP et le contact."),
     'old_payload': ('Das Paket ist von vor den Slots (2026-12-06): mit make_payload.py neu bauen.',
-                    'The package is from before the slots (2026-12-06): rebuild it with make_payload.py.'),
+                    'The package is from before the slots (2026-12-06): rebuild it with make_payload.py.',
+                    "Le paquet date d'avant les slots (2026-12-06) : recréez-le avec make_payload.py."),
 }
 
 
 def tr(key):
-    return T[key][0 if GERMAN else 1]
+    return T[key][0 if GERMAN else 2 if FRENCH else 1]
 
 
 class InstallError(Exception):
@@ -299,17 +328,14 @@ class Nbt:
                                 look_for_keys=False, allow_agent=False, timeout=20, banner_timeout=60,
                                 auth_timeout=60)
         except paramiko.AuthenticationException:
-            raise InstallError('Login failed: wrong user or password.' if not GERMAN else
-                               'Anmeldung fehlgeschlagen: Benutzer oder Passwort falsch.')
+            raise InstallError(tr('login_failed'))
         except paramiko.SSHException as exc:
             if 'host key' in str(exc).lower():
                 raise InstallError('The NBT only offers ssh-rsa host keys, which paramiko %s no longer supports. '
                                    'Use paramiko 3.x: pip install "paramiko>=3.4,<4"' % paramiko.__version__)
             raise InstallError('SSH error: %s' % exc)
         except (socket.timeout, OSError) as exc:
-            raise InstallError(('No connection to %s:%d (%s). Cable, IP address and ignition?' if not GERMAN else
-                                'Keine Verbindung zu %s:%d (%s). Kabel, IP-Adresse und Zuendung pruefen.')
-                               % (host, port, exc))
+            raise InstallError(tr('no_connection') % (host, port, exc))
         key = self.client.get_transport().get_remote_server_key()
         self.log('SSH %s@%s:%d  host key %s %s' % (user, host, port, key.get_name(),
                                                    hashlib.sha256(key.asbytes()).hexdigest()[:32]))
